@@ -1,0 +1,11 @@
+[package]
+name = "video-corr"
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+opt-level = 3
+
+[dependencies]
+clap = { version = "4.5.51", features = ["derive"] }
+image = { version = "0.25.9", default-features = false, features = ["png"] }
