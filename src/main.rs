@@ -1,11 +1,12 @@
 mod video_reader;
 
-use video_reader::VideoProbe;
+use video_reader::{VideoProbe, VideoReader};
+use std::io;
 use std::path::PathBuf;
 use std::process::exit;
+use std::time::Instant;
 use clap::Parser;
 use image::ImageReader;
-use flume::{Sender, Receiver};
 
 
 
@@ -33,9 +34,8 @@ fn main() {
         }
     };
 
-    let fps = video_probe.fps();
-    let (width, height) = video_probe.frame_size();
-    let frame_size = width*height;
+    let fps = video_probe.fps;
+    let frame_size = video_probe.width*video_probe.height;
 
     let mask = match args.mask {
         None => vec![true; frame_size],
@@ -60,85 +60,55 @@ fn main() {
         }
     };
 
-    let mut handles = None;
-    let (frame_tx, frame_rx) = flume::unbounded::<(usize, Vec<u8>)>();
-    let (corr_tx, corr_rx) = flume::unbounded::<(usize, f32)>();
-
-    let consumer_handle = std::thread::spawn(move || {
-        let mut corrs = vec![];
-
-        for (i, corr) in corr_rx.iter() {
-            if i >= corrs.len() {
-                corrs.resize(i+1, 0.);
-            }
-
-            corrs[i] = corr;
+    let inst = Instant::now();
+    let corrs = match process(reader, &mask, args.nth_frame) {
+        Ok(corrs) => corrs,
+        Err(e) => {
+            eprintln!("Error occurred while reading video: {e}");
+            exit(1);
         }
-
-        corrs
-    });
-
-    for (i, frame) in reader.enumerate() {
-        match frame {
-            Err(e) => {
-                eprintln!("Error reading video: {e:?}");
-                exit(1);
-            }
-            Ok(frame) => {
-                if i == args.nth_frame {
-                    handles = Some(spawn_threads(
-                        8, &frame, &mask,
-                        frame_rx.clone(), corr_tx.clone()
-                    ));
-                }
-
-                frame_tx.send((i, frame)).expect("couldn't send frame");
-            }
-        }
-    }
-
-    drop(corr_tx);
-    drop(frame_tx);
-
-    if let Some(handles) = handles {
-        for handle in handles {
-            handle.join().expect("couldn't join processing thread");
-        }
-    }
-    else {
-        eprintln!("Frame index {} not reached", args.nth_frame);
-        exit(1);
-    }
-
-    let corrs = consumer_handle.join().expect("couldn't join consumer thread");
+    };
 
     for (i, corr) in corrs.into_iter().enumerate() {
         let t = i as f32/fps;
 
         println!("{t} {corr}");
     }
+
+    eprintln!("Processed video in {} s", inst.elapsed().as_secs_f32());
 }
 
-fn spawn_threads(
-    n: usize, ref_frame: &[u8], mask: &[bool],
-    frame_rx: Receiver<(usize, Vec<u8>)>, corr_tx: Sender<(usize, f32)>
-) -> Vec<std::thread::JoinHandle<()>> {
-    (0..n)
-        .map(|_| {
-            let frame_rx = frame_rx.clone();
-            let corr_tx = corr_tx.clone();
-            let ref_frame = ref_frame.to_vec();
-            let mask = mask.to_vec();
+fn process(reader: VideoReader, mask: &[bool], ref_idx: usize)
+-> io::Result<Vec<f32>> {
+    let (frame_tx, frame_rx) = flume::unbounded::<Vec<u8>>();
+    let mut it = reader.enumerate();
 
-            std::thread::spawn(move || {
-                for (i, frame) in frame_rx.iter() {
-                    let corr = corr_coeff(&ref_frame, &frame, &mask);
+    let ref_frame = loop {
+        let (i, frame) = it.next()
+            .ok_or(io::Error::new(io::ErrorKind::Other, "not enough frames"))?;
 
-                    corr_tx.send((i, corr)).expect("couldn't send correlation");
-                }
-            })
-        })
-        .collect()
+        let frame = frame?;
+        let frame_copy = (i == ref_idx).then(|| frame.clone());
+
+        frame_tx.send(frame).expect("couldn't send frame");
+
+        if let Some(frame) = frame_copy { break frame; }
+    };
+
+    let mask = mask.to_vec();
+    let handle = std::thread::spawn(move || {
+        frame_rx.iter()
+            .map(|frame| corr_coeff(&ref_frame, &frame, &mask))
+            .collect::<Vec<f32>>()
+    });
+
+    for (_, frame) in it {
+        frame_tx.send(frame?).expect("couldn't send frame");
+    }
+
+    drop(frame_tx);
+
+    Ok(handle.join().expect("couldn't join processing thread"))
 }
 
 fn corr_coeff(xs: &[u8], ys: &[u8], mask: &[bool]) -> f32 {

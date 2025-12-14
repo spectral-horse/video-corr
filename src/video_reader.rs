@@ -5,10 +5,10 @@ use duct::{cmd, ReaderHandle};
 
 
 pub struct VideoProbe {
-    path: PathBuf,
-    width: usize,
-    height: usize,
-    fps: f32
+    pub path: PathBuf,
+    pub width: usize,
+    pub height: usize,
+    pub fps: f32
 }
 
 pub struct VideoReader {
@@ -39,14 +39,6 @@ impl VideoProbe {
             path: path.as_ref().to_path_buf(),
             width, height, fps
         })
-    }
-
-    pub fn frame_size(&self) -> (usize, usize) {
-        (self.width, self.height)
-    }
-
-    pub fn fps(&self) -> f32 {
-        self.fps
     }
 
     pub fn open_reader(&self) -> io::Result<VideoReader> {
