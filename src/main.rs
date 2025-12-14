@@ -1,9 +1,8 @@
 mod video_reader;
 
-use video_reader::VideoReader;
-use std::io;
-use std::path::{Path, PathBuf};
-use std::process::{Command, exit};
+use video_reader::VideoProbe;
+use std::path::PathBuf;
+use std::process::exit;
 use clap::Parser;
 use image::ImageReader;
 use flume::{Sender, Receiver};
@@ -21,30 +20,21 @@ struct Args {
     mask: Option<PathBuf>
 }
 
-struct VideoInfo {
-    width: usize,
-    height: usize,
-    fps: f32
-}
-
 fn main() {
     let args = Args::parse();
 
     eprintln!("Reading video...");
 
-    let VideoInfo { width, height, fps } = match probe_video(&args.video) {
-        Ok(info) => info,
-        Err(VideoError::Io(e)) => {
-            eprintln!("I/O error while probing video:\n{e}");
-            exit(1);
+    let video_probe = match VideoProbe::new(&args.video) {
+        Ok(probe) => probe,
+        Err(e) => {
+            eprintln!("Error while probing video: {e}");
+            exit(1)
         }
-        Err(VideoError::Ffprobe(s)) => {
-            eprintln!("Error returned from ffprobe:\n{s}");
-            exit(1);
-        }
-        _ => unreachable!()
     };
 
+    let fps = video_probe.fps();
+    let (width, height) = video_probe.frame_size();
     let frame_size = width*height;
 
     let mask = match args.mask {
@@ -62,7 +52,7 @@ fn main() {
         }
     };
 
-    let mut reader = match VideoReader::new(&args.video, frame_size) {
+    let mut reader = match video_probe.open_reader() {
         Ok(reader) => reader,
         Err(e) => {
             eprintln!("Error opening video for reading: {e:?}");
@@ -173,37 +163,4 @@ fn corr_coeff(xs: &[u8], ys: &[u8], mask: &[bool]) -> f32 {
     let covar_xy = sxy-sx*sy/n;
 
     (covar_xy/(var_x*var_y).sqrt()).min(1.).max(-1.)
-}
-
-enum VideoError {
-    Io(io::Error),   // I/O error occurred while running process
-    Ffprobe(String), // Ffprobe terminated with an error
-    //Ffmpeg(String)   // Ffmpeg terminated with an error
-}
-
-fn probe_video<P: AsRef<Path>>(path: P) -> Result<VideoInfo, VideoError> {
-    let output = Command::new("ffprobe")
-        .arg("-i").arg(path.as_ref())
-        .args(["-v", "error"])
-        .args(["-select_streams", "v:0"])
-        .args(["-show_entries", "stream=width,height,avg_frame_rate"])
-        .args(["-output_format", "csv=p=0"])
-        .output()
-        .map_err(|e| VideoError::Io(e))?;
-
-    if !output.status.success() {
-        let msg = String::from_utf8_lossy(&output.stderr).into_owned();
-
-        return Err(VideoError::Ffprobe(msg));
-    }
-
-    let text = str::from_utf8(&output.stdout).unwrap();
-    let parts: Vec<&str> = text.trim().split(&[',', '/']).collect();
-    let width: usize = parts[0].parse().unwrap();
-    let height: usize = parts[1].parse().unwrap();
-    let fps_numerator: f32 = parts[2].parse().unwrap();
-    let fps_denominator: f32 = parts[3].parse().unwrap();
-    let fps = fps_numerator/fps_denominator;
-
-    Ok(VideoInfo { width, height, fps })
 }
