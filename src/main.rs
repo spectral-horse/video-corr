@@ -1,29 +1,27 @@
+mod video_reader;
+
+use video_reader::VideoReader;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
-use std::time::Instant;
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use image::ImageReader;
+use flume::{Sender, Receiver};
 
 
 
 #[derive(Parser)]
 struct Args {
-    #[command(subcommand)]
-    mode: CorrelationMode,
+    video: PathBuf,
 
-    #[arg(short, long, global = true)]
+    #[arg(short, long)]
+    nth_frame: usize,
+
+    #[arg(short, long)]
     mask: Option<PathBuf>
 }
 
-#[derive(Subcommand)]
-enum CorrelationMode {
-    Nth { n: usize, video: PathBuf },
-    Adjacent { video: PathBuf }
-}
-
-struct Video {
-    data: Vec<u8>,
+struct VideoInfo {
     width: usize,
     height: usize,
     fps: f32
@@ -34,28 +32,19 @@ fn main() {
 
     eprintln!("Reading video...");
 
-    let video_path = match args.mode {
-        CorrelationMode::Nth { ref video, .. } => video,
-        CorrelationMode::Adjacent { ref video } => video
-    };
-
-    let Video { data, width, height, fps } = match read_video(video_path) {
+    let VideoInfo { width, height, fps } = match probe_video(&args.video) {
         Ok(info) => info,
         Err(VideoError::Io(e)) => {
-            eprintln!("I/O error:\n{e}");
+            eprintln!("I/O error while probing video:\n{e}");
             exit(1);
         }
         Err(VideoError::Ffprobe(s)) => {
             eprintln!("Error returned from ffprobe:\n{s}");
             exit(1);
         }
-        Err(VideoError::Ffmpeg(s)) => {
-            eprintln!("Error returned from ffmpeg:\n{s}");
-            exit(1);
-        }
+        _ => unreachable!()
     };
 
-    let n_frames = data.len()/(width*height);
     let frame_size = width*height;
 
     let mask = match args.mask {
@@ -73,37 +62,98 @@ fn main() {
         }
     };
 
-    eprintln!("Correlating {n_frames} frames");
-
-    let inst = Instant::now();
-
-    let corrs: Vec<f32> = match args.mode {
-        CorrelationMode::Nth { n, .. } => {
-            let frame_n = &data[n*frame_size..(n+1)*frame_size];
-
-            data.chunks(frame_size)
-                .map(|frame| corr_coeff(frame_n, frame, &mask))
-                .collect()
-        }
-        CorrelationMode::Adjacent { .. } => {
-            (0..n_frames-1)
-                .map(|i| {
-                    let frame0 = &data[frame_size*i..frame_size*(i+1)];
-                    let frame1 = &data[frame_size*(i+1)..frame_size*(i+2)];
-
-                    corr_coeff(frame0, frame1, &mask)
-                })
-                .collect()
+    let mut reader = match VideoReader::new(&args.video, frame_size) {
+        Ok(reader) => reader,
+        Err(e) => {
+            eprintln!("Error opening video for reading: {e:?}");
+            exit(1)
         }
     };
 
-    eprintln!("Correlated in {} s", inst.elapsed().as_secs_f32());
+    let mut i = 0;
+    let mut ref_frame = None;
+    let mut handles = None;
+    let (frame_tx, frame_rx) = flume::unbounded::<(usize, Vec<u8>)>();
+    let (corr_tx, corr_rx) = flume::unbounded::<(usize, f32)>();
+
+    let consumer_handle = std::thread::spawn(move || {
+        let mut corrs = vec![];
+
+        for (i, corr) in corr_rx.iter() {
+            if i >= corrs.len() {
+                corrs.resize(i+1, 0.);
+            }
+
+            corrs[i] = corr;
+        }
+
+        corrs
+    });
+
+    while let Some(frame) = reader.next_frame() {
+        match frame {
+            Err(e) => {
+                eprintln!("Error reading video: {e:?}");
+                exit(1);
+            }
+            Ok(frame) => {
+                if ref_frame == None && i == args.nth_frame {
+                    ref_frame = Some(frame.clone());
+                    handles = Some(spawn_threads(
+                        8, ref_frame.as_ref().unwrap(), &mask,
+                        frame_rx.clone(), corr_tx.clone()
+                    ));
+                }
+
+                frame_tx.send((i, frame)).expect("couldn't send frame");
+
+                i += 1;
+            }
+        }
+    }
+
+    drop(corr_tx);
+    drop(frame_tx);
+
+    if let Some(handles) = handles {
+        for handle in handles {
+            handle.join().expect("couldn't join processing thread");
+        }
+    }
+    else {
+        eprintln!("Frame index {} not reached", args.nth_frame);
+        exit(1);
+    }
+
+    let corrs = consumer_handle.join().expect("couldn't join consumer thread");
 
     for (i, corr) in corrs.into_iter().enumerate() {
         let t = i as f32/fps;
 
         println!("{t} {corr}");
     }
+}
+
+fn spawn_threads(
+    n: usize, ref_frame: &[u8], mask: &[bool],
+    frame_rx: Receiver<(usize, Vec<u8>)>, corr_tx: Sender<(usize, f32)>
+) -> Vec<std::thread::JoinHandle<()>> {
+    (0..n)
+        .map(|_| {
+            let frame_rx = frame_rx.clone();
+            let corr_tx = corr_tx.clone();
+            let ref_frame = ref_frame.to_vec();
+            let mask = mask.to_vec();
+
+            std::thread::spawn(move || {
+                for (i, frame) in frame_rx.iter() {
+                    let corr = corr_coeff(&ref_frame, &frame, &mask);
+
+                    corr_tx.send((i, corr)).expect("couldn't send correlation");
+                }
+            })
+        })
+        .collect()
 }
 
 fn corr_coeff(xs: &[u8], ys: &[u8], mask: &[bool]) -> f32 {
@@ -128,10 +178,10 @@ fn corr_coeff(xs: &[u8], ys: &[u8], mask: &[bool]) -> f32 {
 enum VideoError {
     Io(io::Error),   // I/O error occurred while running process
     Ffprobe(String), // Ffprobe terminated with an error
-    Ffmpeg(String)   // Ffmpeg terminated with an error
+    //Ffmpeg(String)   // Ffmpeg terminated with an error
 }
 
-fn read_video<P: AsRef<Path>>(path: P) -> Result<Video, VideoError> {
+fn probe_video<P: AsRef<Path>>(path: P) -> Result<VideoInfo, VideoError> {
     let output = Command::new("ffprobe")
         .arg("-i").arg(path.as_ref())
         .args(["-v", "error"])
@@ -155,22 +205,5 @@ fn read_video<P: AsRef<Path>>(path: P) -> Result<Video, VideoError> {
     let fps_denominator: f32 = parts[3].parse().unwrap();
     let fps = fps_numerator/fps_denominator;
 
-    let output = Command::new("ffmpeg")
-        .arg("-i").arg(path.as_ref())
-        .args(["-v", "error"])
-        .args(["-f", "rawvideo"])
-        .args(["-pix_fmt", "gray"])
-        .arg("-")
-        .output()
-        .map_err(|e| VideoError::Io(e))?;
-
-    if !output.status.success() {
-        let msg = String::from_utf8_lossy(&output.stderr).into_owned();
-
-        return Err(VideoError::Ffmpeg(msg));
-    }
-
-    let data = output.stdout;
-
-    Ok(Video { data, width, height, fps })
+    Ok(VideoInfo { width, height, fps })
 }
