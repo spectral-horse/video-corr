@@ -52,7 +52,7 @@ fn main() {
         }
     };
 
-    let mut reader = match video_probe.open_reader() {
+    let reader = match video_probe.open_reader() {
         Ok(reader) => reader,
         Err(e) => {
             eprintln!("Error opening video for reading: {e:?}");
@@ -60,8 +60,6 @@ fn main() {
         }
     };
 
-    let mut i = 0;
-    let mut ref_frame = None;
     let mut handles = None;
     let (frame_tx, frame_rx) = flume::unbounded::<(usize, Vec<u8>)>();
     let (corr_tx, corr_rx) = flume::unbounded::<(usize, f32)>();
@@ -80,24 +78,21 @@ fn main() {
         corrs
     });
 
-    while let Some(frame) = reader.next_frame() {
+    for (i, frame) in reader.enumerate() {
         match frame {
             Err(e) => {
                 eprintln!("Error reading video: {e:?}");
                 exit(1);
             }
             Ok(frame) => {
-                if ref_frame == None && i == args.nth_frame {
-                    ref_frame = Some(frame.clone());
+                if i == args.nth_frame {
                     handles = Some(spawn_threads(
-                        8, ref_frame.as_ref().unwrap(), &mask,
+                        8, &frame, &mask,
                         frame_rx.clone(), corr_tx.clone()
                     ));
                 }
 
                 frame_tx.send((i, frame)).expect("couldn't send frame");
-
-                i += 1;
             }
         }
     }

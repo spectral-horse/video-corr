@@ -71,8 +71,12 @@ impl VideoReader {
             finished: false
         })
     }
+}
 
-    pub fn next_frame(&mut self) -> Option<io::Result<Vec<u8>>> {
+impl Iterator for VideoReader {
+    type Item = io::Result<Vec<u8>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
         if self.finished { return None; }
 
         let mut buf = vec![0u8; self.frame_size];
