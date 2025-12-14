@@ -4,9 +4,9 @@ use video_reader::{VideoProbe, VideoReader};
 use std::io;
 use std::path::PathBuf;
 use std::process::exit;
-use std::time::Instant;
 use clap::Parser;
 use image::ImageReader;
+use indicatif::{ProgressBar, ProgressStyle};
 
 
 
@@ -14,7 +14,7 @@ use image::ImageReader;
 struct Args {
     video: PathBuf,
 
-    #[arg(short, long)]
+    #[arg(short, long, default_value_t = 0)]
     nth_frame: usize,
 
     #[arg(short, long)]
@@ -23,8 +23,6 @@ struct Args {
 
 fn main() {
     let args = Args::parse();
-
-    eprintln!("Reading video...");
 
     let video_probe = match VideoProbe::new(&args.video) {
         Ok(probe) => probe,
@@ -36,6 +34,7 @@ fn main() {
 
     let fps = video_probe.fps;
     let frame_size = video_probe.width*video_probe.height;
+    let n_frames = video_probe.n_frames_approx;
 
     let mask = match args.mask {
         None => vec![true; frame_size],
@@ -60,8 +59,15 @@ fn main() {
         }
     };
 
-    let inst = Instant::now();
-    let corrs = match process(reader, &mask, args.nth_frame) {
+    let progress = ProgressBar::new(n_frames as u64);
+    let progress_style = ProgressStyle::default_bar()
+        .template("[{elapsed_precise}] [{bar:40.cyan/blue}] {msg} ({percent}%)")
+        .unwrap()
+        .progress_chars("#>-");
+
+    progress.set_style(progress_style);
+
+    let corrs = match process(reader, &mask, args.nth_frame, progress) {
         Ok(corrs) => corrs,
         Err(e) => {
             eprintln!("Error occurred while reading video: {e}");
@@ -74,32 +80,48 @@ fn main() {
 
         println!("{t} {corr}");
     }
-
-    eprintln!("Processed video in {} s", inst.elapsed().as_secs_f32());
 }
 
-fn process(reader: VideoReader, mask: &[bool], ref_idx: usize)
--> io::Result<Vec<f32>> {
+fn process(
+    reader: VideoReader, mask: &[bool], ref_idx: usize, progress: ProgressBar
+)-> io::Result<Vec<f32>> {
+    let n_frames = progress.length().unwrap();
     let (frame_tx, frame_rx) = flume::unbounded::<Vec<u8>>();
     let mut it = reader.enumerate();
 
+    progress.set_length((ref_idx+1) as u64);
+    progress.set_message("Seeking to reference");
+
     let ref_frame = loop {
         let (i, frame) = it.next()
-            .ok_or(io::Error::new(io::ErrorKind::Other, "not enough frames"))?;
+            .ok_or(io::Error::new(
+                io::ErrorKind::Other,
+                format!("not enough frames for reference index {ref_idx}")
+            ))?;
 
         let frame = frame?;
         let frame_copy = (i == ref_idx).then(|| frame.clone());
 
         frame_tx.send(frame).expect("couldn't send frame");
+        progress.inc(1);
 
         if let Some(frame) = frame_copy { break frame; }
     };
 
+    progress.set_position(0);
+    progress.set_length(n_frames);
+    progress.set_message("Processing");
+
     let mask = mask.to_vec();
     let handle = std::thread::spawn(move || {
-        frame_rx.iter()
+        let corrs = frame_rx.iter()
+            .inspect(|_| progress.inc(1))
             .map(|frame| corr_coeff(&ref_frame, &frame, &mask))
-            .collect::<Vec<f32>>()
+            .collect::<Vec<f32>>();
+
+        progress.abandon();
+
+        corrs
     });
 
     for (_, frame) in it {

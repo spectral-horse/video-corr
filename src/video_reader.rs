@@ -6,6 +6,7 @@ use duct::{cmd, ReaderHandle};
 
 pub struct VideoProbe {
     pub path: PathBuf,
+    pub n_frames_approx: usize,
     pub width: usize,
     pub height: usize,
     pub fps: f32
@@ -24,7 +25,7 @@ impl VideoProbe {
             "-i", path.as_ref(),
             "-v", "error",
             "-select_streams", "v:0",
-            "-show_entries", "stream=width,height,avg_frame_rate",
+            "-show_entries", "stream=width,height,avg_frame_rate,duration",
             "-output_format", "csv=p=0"
         ).read()?;
 
@@ -33,11 +34,13 @@ impl VideoProbe {
         let height: usize = parts[1].parse().unwrap();
         let fps_numerator: f32 = parts[2].parse().unwrap();
         let fps_denominator: f32 = parts[3].parse().unwrap();
+        let duration: f32 = parts[4].parse().unwrap();
         let fps = fps_numerator/fps_denominator;
+        let n_frames_approx = (fps*duration).round() as usize;
 
         Ok(Self {
             path: path.as_ref().to_path_buf(),
-            width, height, fps
+            n_frames_approx, width, height, fps
         })
     }
 
