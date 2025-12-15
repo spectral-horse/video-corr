@@ -1,9 +1,10 @@
 mod video_reader;
 
 use video_reader::{VideoProbe, VideoReader};
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::exit;
+use std::fs::File;
 use clap::Parser;
 use image::ImageReader;
 use indicatif::{ProgressBar, ProgressStyle};
@@ -13,6 +14,7 @@ use indicatif::{ProgressBar, ProgressStyle};
 #[derive(Parser)]
 struct Args {
     video: PathBuf,
+    out: Option<PathBuf>,
 
     #[arg(short, long, default_value_t = 0)]
     nth_frame: usize,
@@ -54,7 +56,7 @@ fn main() {
     let reader = match video_probe.open_reader() {
         Ok(reader) => reader,
         Err(e) => {
-            eprintln!("Error opening video for reading: {e:?}");
+            eprintln!("Error opening video for reading: {e}");
             exit(1)
         }
     };
@@ -75,10 +77,23 @@ fn main() {
         }
     };
 
+    let mut out_file = args.out.map(|path| {
+        File::create(path).unwrap_or_else(|e| {
+            eprintln!("Error occurred opening output file: {e}");
+            exit(1);
+        })
+    });
+
     for (i, corr) in corrs.into_iter().enumerate() {
         let t = i as f32/fps;
 
-        println!("{t} {corr}");
+        if let Some(ref mut f) = out_file {
+            if let Err(e) = writeln!(f, "{t} {corr}") {
+                eprintln!("Error occurred writing to output file: {e}");
+                exit(1);
+            }
+        }
+        else { println!("{t} {corr}"); }
     }
 }
 
