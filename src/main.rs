@@ -41,11 +41,29 @@ fn main() {
     let mask = match args.mask {
         None => vec![true; frame_size],
         Some(path) => {
-            ImageReader::open(path)
-                .expect("failed to open mask image")
-                .decode()
-                .expect("failed to decode mask image")
-                .into_luma8()
+            let reader = match ImageReader::open(path) {
+                Ok(reader) => reader,
+                Err(e) => {
+                    eprintln!("Error opening mask image: {e}");
+                    exit(1);
+                }
+            };
+
+            let decoded = match reader.decode() {
+                Ok(decoded) => decoded,
+                Err(e) => {
+                    eprintln!("Error decoding mask image: {e}");
+                    exit(1);
+                }
+            };
+
+            if decoded.width() != video_probe.width as u32
+            || decoded.height() != video_probe.height as u32 {
+                eprintln!("Mask dimensions do not match video");
+                exit(1);
+            }
+            
+            decoded.into_luma8()
                 .into_vec()
                 .into_iter()
                 .map(|p| p > 0)
