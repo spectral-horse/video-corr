@@ -7,6 +7,7 @@ edition = "2024"
 opt-level = 3
 
 [dependencies]
+anyhow = "1.0.100"
 clap = { version = "4.5.51", features = ["derive"] }
 duct = "1.1.1"
 flume = "0.12.0"

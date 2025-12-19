@@ -3,11 +3,11 @@ mod video_reader;
 use video_reader::{VideoProbe, VideoReader};
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::exit;
 use std::fs::File;
 use clap::Parser;
 use image::ImageReader;
 use indicatif::{ProgressBar, ProgressStyle};
+use anyhow::{Context, bail};
 
 
 
@@ -23,16 +23,11 @@ struct Args {
     mask: Option<PathBuf>
 }
 
-fn main() {
+fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
-    let video_probe = match VideoProbe::new(&args.video) {
-        Ok(probe) => probe,
-        Err(e) => {
-            eprintln!("Error while probing video: {e}");
-            exit(1)
-        }
-    };
+    let video_probe = VideoProbe::new(&args.video)
+        .context("Error while probing video")?;
 
     let fps = video_probe.fps;
     let frame_size = video_probe.width*video_probe.height;
@@ -41,43 +36,30 @@ fn main() {
     let mask = match args.mask {
         None => vec![true; frame_size],
         Some(path) => {
-            let reader = match ImageReader::open(path) {
-                Ok(reader) => reader,
-                Err(e) => {
-                    eprintln!("Error opening mask image: {e}");
-                    exit(1);
-                }
-            };
+            let img = ImageReader::open(path)
+                .context("Error opening mask image")?
+                .decode()
+                .context("Error decoding mask image")?
+                .into_luma8();
 
-            let decoded = match reader.decode() {
-                Ok(decoded) => decoded,
-                Err(e) => {
-                    eprintln!("Error decoding mask image: {e}");
-                    exit(1);
-                }
-            };
-
-            if decoded.width() != video_probe.width as u32
-            || decoded.height() != video_probe.height as u32 {
-                eprintln!("Mask dimensions do not match video");
-                exit(1);
+            if img.width() != video_probe.width as u32
+            || img.height() != video_probe.height as u32 {
+                bail!(
+                    "Mask size ({}x{}) does not match video size ({}x{})",
+                    img.width(), img.height(),
+                    video_probe.width, video_probe.height
+                );
             }
             
-            decoded.into_luma8()
-                .into_vec()
+            img.into_vec()
                 .into_iter()
                 .map(|p| p > 0)
                 .collect::<Vec<bool>>()
         }
     };
 
-    let reader = match video_probe.open_reader() {
-        Ok(reader) => reader,
-        Err(e) => {
-            eprintln!("Error opening video for reading: {e}");
-            exit(1)
-        }
-    };
+    let reader = video_probe.open_reader()
+        .context("Error opening video for reading")?;
 
     let progress = ProgressBar::new(n_frames as u64);
     let progress_style = ProgressStyle::default_bar()
@@ -87,32 +69,24 @@ fn main() {
 
     progress.set_style(progress_style);
 
-    let corrs = match process(reader, &mask, args.nth_frame, progress) {
-        Ok(corrs) => corrs,
-        Err(e) => {
-            eprintln!("Error occurred while reading video: {e}");
-            exit(1);
-        }
-    };
+    let corrs = process(reader, &mask, args.nth_frame, progress)
+        .context("Error occurred while reading video")?;
 
-    let mut out_file = args.out.map(|path| {
-        File::create(path).unwrap_or_else(|e| {
-            eprintln!("Error occurred opening output file: {e}");
-            exit(1);
-        })
-    });
+    let mut out_file = match args.out {
+        None => None,
+        Some(path) => Some(
+            File::create(path).context("Error occurred opening output file")?
+        )
+    };
 
     for (i, corr) in corrs.into_iter().enumerate() {
         let t = i as f32/fps;
 
-        if let Some(ref mut f) = out_file {
-            if let Err(e) = writeln!(f, "{t} {corr}") {
-                eprintln!("Error occurred writing to output file: {e}");
-                exit(1);
-            }
-        }
+        if let Some(ref mut f) = out_file { writeln!(f, "{t} {corr}")? }
         else { println!("{t} {corr}"); }
     }
+
+    Ok(())
 }
 
 fn process(
