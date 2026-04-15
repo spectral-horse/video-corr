@@ -36,8 +36,38 @@ The `-m` option takes in a mask image, PNG format and the same size as the
 video. It will be converted to greyscale. Correlations will be evaluated only
 for the pixels within a frame which correspond to values above 0 in the mask.
 
+## Example
+
+I have a video called `speckle.mp4` which contains a time-varying pattern inside
+a circle. I've also made a mask image which is zero (black) outside the circle,
+called `mask.png`. I run the following command:
+
+```sh
+video-corr speckle.mp4 corrs.txt -m mask.png
+```
+
+This creates the file `corrs.txt` whose contents looks like this, with the first
+column being time in seconds and the second being correlation.
+
+```csv
+0 1
+0.021476572 0.9995411
+0.042953145 0.9995259
+0.064429715 0.99950933
+0.08590629 0.99953175
+...
+```
+
+This can be read and graphed by your favourite software, e.g.
+[numpy](https://numpy.org/)+[matplotlib](https://matplotlib.org/) or
+[gnuplot](http://www.gnuplot.info/) to produce a plot like the one below.
+
+Input video             | Mask                 | Correlation curve    
+:----------------------:|:--------------------:|:--------------------:
+![](images/speckle.gif) | ![](images/mask.png) | ![](images/graph.png)
+
 ## Building
 
 Clone this repo, and build it with
 [Cargo](https://doc.rust-lang.org/cargo/index.html), preferably on release
-mode.
+mode. You need `ffmpeg` to be installed to use this.
