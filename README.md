@@ -49,7 +49,7 @@ video-corr speckle.mp4 corrs.txt -m mask.png
 This creates the file `corrs.txt` whose contents looks like this, with the first
 column being time in seconds and the second being correlation.
 
-```csv
+```
 0 1
 0.021476572 0.9995411
 0.042953145 0.9995259
@@ -62,9 +62,21 @@ This can be read and graphed by your favourite software, e.g.
 [numpy](https://numpy.org/)+[matplotlib](https://matplotlib.org/) or
 [gnuplot](http://www.gnuplot.info/) to produce a plot like the one below.
 
-Input video             | Mask                 | Correlation curve    
-:----------------------:|:--------------------:|:--------------------:
-![](images/speckle.gif) | ![](images/mask.png) | ![](images/graph.png)
+<table width="100%">
+  <tr>
+    <td align="center">Input video</td>
+    <td align="center">Mask (optional)</td>
+    <td align="center">Output correlations</td>
+  </tr>
+  <tr>
+    <td width="30%"><img src="images/speckle.gif"/></td>
+    <td width="30%"><img src="images/mask.png"/></td>
+    <td width="30%"><img src="images/graph.png"/></td>
+  </tr>
+</table>
+
+(To make the gif small, the video has been sped up and its framerate has been
+lowered)
 
 ## Building
 
