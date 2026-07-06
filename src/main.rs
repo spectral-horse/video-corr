@@ -14,7 +14,9 @@ use anyhow::{Context, bail};
 #[derive(Parser)]
 struct Args {
     video: PathBuf,
-    out: Option<PathBuf>,
+
+    #[arg(short, long)]
+    output: Option<PathBuf>,
 
     #[arg(short, long, default_value_t = 0)]
     nth_frame: usize,
@@ -72,7 +74,7 @@ fn main() -> anyhow::Result<()> {
     let corrs = process(reader, &mask, args.nth_frame, progress)
         .context("Error occurred while reading video")?;
 
-    let mut out_file = match args.out {
+    let mut out_file = match args.output {
         None => None,
         Some(path) => Some(
             File::create(path).context("Error occurred opening output file")?
